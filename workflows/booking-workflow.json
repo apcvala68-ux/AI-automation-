@@ -1,0 +1,421 @@
+{
+  "name": "Dental Clinic - WhatsApp Booking",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "whatsapp-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract data from Evolution API webhook\nconst body = $input.first().json.body;\n\n// Extract message content\nconst message = body.data?.message?.text || body.data?.message || '';\nconst phone = body.data?.key?.remoteJid?.replace('@s.whatsapp.net', '') || '';\nconst fromMe = body.data?.key?.fromMe || false;\n\n// Skip if message is from us\nif (fromMe) {\n  return [];\n}\n\nreturn [{\n  json: {\n    message,\n    phone,\n    timestamp: body.data?.messageTimestamp || Date.now()\n  }\n}];"
+      },
+      "id": "extract-data",
+      "name": "Extract Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.message }}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "check-message",
+      "name": "Check Message",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "content": "You are a dental clinic receptionist AI. Extract the following information from the patient message:\n\n1. Patient name (if provided)\n2. Service needed (cleaning, root canal, whitening, emergency, checkup, consultation, etc.)\n3. Preferred date and time\n4. Urgency level (standard or urgent)\n\nIMPORTANT RULES:\n- If the message contains words like 'emergency', 'pain', 'urgent', 'bleeding', 'swollen', 'child' → set urgency to 'urgent'\n- If no date is specified, respond with 'flexible'\n- If no time is specified, respond with 'any'\n- Be helpful and professional\n\nRespond in JSON format:\n{\n  \"name\": \"string or null\",\n  \"service\": \"string\",\n  \"preferred_date\": \"string\",\n  \"preferred_time\": \"string\",\n  \"urgency\": \"standard or urgent\",\n  \"is_returning\": false\n}",
+              "role": "system"
+            },
+            {
+              "content": "={{ $json.message }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3,
+          "maxTokens": 500
+        }
+      },
+      "id": "openai-extract",
+      "name": "OpenAI Extract Intent",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [850, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse OpenAI response\nconst response = $input.first().json.output || $input.first().json.text || '{}';\nlet parsed;\n\ntry {\n  // Try to parse as JSON\n  parsed = JSON.parse(response);\n} catch (e) {\n  // If parsing fails, create default object\n  parsed = {\n    name: null,\n    service: 'consultation',\n    preferred_date: 'flexible',\n    preferred_time: 'any',\n    urgency: 'standard',\n    is_returning: false\n  };\n}\n\n// Get phone from previous node\nconst phone = $('Extract Data').first().json.phone;\n\nreturn [{\n  json: {\n    ...parsed,\n    phone,\n    original_message: $('Extract Data').first().json.message\n  }\n}];"
+      },
+      "id": "parse-ai-response",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.urgency }}",
+              "value2": "urgent"
+            }
+          ]
+        }
+      },
+      "id": "check-urgency",
+      "name": "Check Urgency",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1250, 200]
+    },
+    {
+      "parameters": {
+        "url": "=https://dental-whatsapp.onrender.com/message/sendText/{{ $env.EVOLUTION_INSTANCE_NAME }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "number",
+              "value": "={{ $json.phone }}@s.whatsapp.net"
+            },
+            {
+              "name": "text",
+              "value": "🚨 *URGENT APPOINTMENT REQUEST*\n\nWe've received an urgent request. Our team will contact you immediately.\n\nPlease expect a call within the next 15 minutes.\n\nIf this is a medical emergency, please call: +968 2456 7890"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "send-urgent-response",
+      "name": "Send Urgent Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1450, 100]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{ $env.SUPABASE_URL.replace('https://', '') }}/rest/v1/patients?phone=eq.{{ $json.phone }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "check-patient",
+      "name": "Check Patient Exists",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1450, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.length }}",
+              "operation": "largerEqual",
+              "value2": 1
+            }
+          ]
+        }
+      },
+      "id": "patient-exists",
+      "name": "Patient Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1650, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{ $env.SUPABASE_URL.replace('https://', '') }}/rest/v1/patients",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"name\": \"{{ $('Parse AI Response').first().json.name || 'Patient' }}\",\n  \"phone\": \"{{ $('Parse AI Response').first().json.phone }}\",\n  \"is_returning\": {{ $('Parse AI Response').first().json.is_returning }}\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "create-patient",
+      "name": "Create Patient",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1850, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get patient ID from response\nconst patientData = $input.first().json;\nconst patientId = Array.isArray(patientData) ? patientData[0]?.id : patientData.id;\n\nreturn [{\n  json: {\n    patient_id: patientId,\n    ...$('Parse AI Response').first().json\n  }\n}];"
+      },
+      "id": "get-patient-id",
+      "name": "Get Patient ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2050, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare appointment data\nconst data = $input.first().json;\n\n// Calculate appointment date\nlet appointmentDate = new Date();\nif (data.preferred_date && data.preferred_date !== 'flexible') {\n  // Parse the date from AI response\n  const dateStr = data.preferred_date.toLowerCase();\n  \n  if (dateStr.includes('tomorrow')) {\n    appointmentDate.setDate(appointmentDate.getDate() + 1);\n  } else if (dateStr.includes('today')) {\n    // Keep today\n  } else if (dateStr.includes('next week')) {\n    appointmentDate.setDate(appointmentDate.getDate() + 7);\n  } else {\n    // Try to parse specific date\n    const parsed = new Date(data.preferred_date);\n    if (!isNaN(parsed.getTime())) {\n      appointmentDate = parsed;\n    }\n  }\n}\n\n// Set time if provided\nif (data.preferred_time && data.preferred_time !== 'any') {\n  const timeStr = data.preferred_time.toLowerCase();\n  if (timeStr.includes('morning')) {\n    appointmentDate.setHours(10, 0, 0, 0);\n  } else if (timeStr.includes('afternoon')) {\n    appointmentDate.setHours(14, 0, 0, 0);\n  } else if (timeStr.includes('evening')) {\n    appointmentDate.setHours(16, 0, 0, 0);\n  }\n} else {\n  appointmentDate.setHours(10, 0, 0, 0);\n}\n\nreturn [{\n  json: {\n    patient_id: data.patient_id,\n    service: data.service || 'consultation',\n    appointment_date: appointmentDate.toISOString(),\n    doctor: 'Dr. Khalid Al-Harthi',\n    status: 'confirmed',\n    source: 'whatsapp'\n  }\n}];"
+      },
+      "id": "prepare-appointment",
+      "name": "Prepare Appointment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2250, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{ $env.SUPABASE_URL.replace('https://', '') }}/rest/v1/appointments",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"patient_id\": \"{{ $json.patient_id }}\",\n  \"service\": \"{{ $json.service }}\",\n  \"appointment_date\": \"{{ $json.appointment_date }}\",\n  \"doctor\": \"{{ $json.doctor }}\",\n  \"status\": \"{{ $json.status }}\",\n  \"source\": \"{{ $json.source }}\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "create-appointment",
+      "name": "Create Appointment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2450, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare confirmation message\nconst appointment = $input.first().json;\nconst patient = $('Parse AI Response').first().json;\n\nconst date = new Date(appointment.appointment_date);\nconst dateStr = date.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });\nconst timeStr = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });\n\nconst confirmationMessage = `✅ *APPOINTMENT CONFIRMED*\n\nHello ${patient.name || 'Patient'}!\n\nYour appointment at *Bright Smile Dental Center* is confirmed:\n\n📅 Date: ${dateStr}\n⏰ Time: ${timeStr}\n🦷 Treatment: ${appointment.service}\n👨‍⚕️ Doctor: ${appointment.doctor}\n📍 Location: Way 3021, Al Khuwair, Muscat\n\nPlease bring your Oman ID. Arrive 5 minutes early for paperwork.\n\nNeed to reschedule? Reply *CHANGE*\nQuestions? Reply *HELP*\n\nSee you soon! 😊\n— Bright Smile Dental Center`;\n\nreturn [{\n  json: {\n    phone: patient.phone,\n    message: confirmationMessage,\n    appointment_id: appointment.id\n  }\n}];"
+      },
+      "id": "prepare-confirmation",
+      "name": "Prepare Confirmation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2650, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://dental-whatsapp.onrender.com/message/sendText/{{ $env.EVOLUTION_INSTANCE_NAME }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "number",
+              "value": "={{ $json.phone }}@s.whatsapp.net"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.message }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "send-confirmation",
+      "name": "Send Confirmation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [2850, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": true, \"message\": \"Message processed\" } }}"
+      },
+      "id": "respond-success",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [3050, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": false, \"message\": \"No message content\" } }}"
+      },
+      "id": "respond-empty",
+      "name": "Respond Empty",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{ $env.SUPABASE_URL.replace('https://', '') }}/rest/v1/conversations",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"phone\": \"{{ $('Extract Data').first().json.phone }}\",\n  \"message\": \"{{ $('Extract Data').first().json.message }}\",\n  \"direction\": \"inbound\",\n  \"intent\": \"{{ $('Parse AI Response').first().json.service }}\"\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "log-conversation",
+      "name": "Log Conversation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1050, 400]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [{ "node": "Extract Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extract Data": {
+      "main": [
+        [{ "node": "Check Message", "type": "main", "index": 0 }]
+      ]
+    },
+    "Check Message": {
+      "main": [
+        [{ "node": "OpenAI Extract Intent", "type": "main", "index": 0 }],
+        [{ "node": "Respond Empty", "type": "main", "index": 0 }]
+      ]
+    },
+    "OpenAI Extract Intent": {
+      "main": [
+        [{ "node": "Parse AI Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [{ "node": "Check Urgency", "type": "main", "index": 0 }]
+      ]
+    },
+    "Check Urgency": {
+      "main": [
+        [{ "node": "Send Urgent Response", "type": "main", "index": 0 }],
+        [{ "node": "Check Patient Exists", "type": "main", "index": 0 }]
+      ]
+    },
+    "Check Patient Exists": {
+      "main": [
+        [{ "node": "Patient Exists?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Patient Exists?": {
+      "main": [
+        [{ "node": "Get Patient ID", "type": "main", "index": 0 }],
+        [{ "node": "Create Patient", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Patient": {
+      "main": [
+        [{ "node": "Get Patient ID", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Patient ID": {
+      "main": [
+        [{ "node": "Prepare Appointment", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare Appointment": {
+      "main": [
+        [{ "node": "Create Appointment", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Appointment": {
+      "main": [
+        [{ "node": "Prepare Confirmation", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare Confirmation": {
+      "main": [
+        [{ "node": "Send Confirmation", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Confirmation": {
+      "main": [
+        [{ "node": "Respond Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Urgent Response": {
+      "main": [
+        [{ "node": "Respond Success", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

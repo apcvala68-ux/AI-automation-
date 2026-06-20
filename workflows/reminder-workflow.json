@@ -1,0 +1,162 @@
+{
+  "name": "Dental Clinic - 24hr Reminder",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "cron-trigger",
+      "name": "Daily 7AM Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Calculate tomorrow's date range\nconst tomorrow = new Date();\ntomorrow.setDate(tomorrow.getDate() + 1);\ntomorrow.setHours(0, 0, 0, 0);\n\nconst dayAfterTomorrow = new Date(tomorrow);\ndayAfterTomorrow.setDate(dayAfterTomorrow.getDate() + 1);\n\nreturn [{\n  json: {\n    start_date: tomorrow.toISOString(),\n    end_date: dayAfterTomorrow.toISOString()\n  }\n}];"
+      },
+      "id": "calculate-dates",
+      "name": "Calculate Dates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{ $env.SUPABASE_URL.replace('https://', '') }}/rest/v1/appointments?appointment_date=gte.{{ $json.start_date }}&appointment_date=lt.{{ $json.end_date }}&status=eq.confirmed&reminder_sent=eq.false&select=*,patients(*)",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fetch-appointments",
+      "name": "Fetch Tomorrow's Appointments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check if there are appointments\nconst appointments = $input.first().json;\nif (!appointments || appointments.length === 0) {\n  return [];\n}\n\n// Return each appointment as separate item\nreturn appointments.map(apt => ({\n  json: apt\n}));"
+      },
+      "id": "check-appointments",
+      "name": "Check Appointments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare reminder message\nconst apt = $input.first().json;\nconst patient = apt.patients;\n\nconst date = new Date(apt.appointment_date);\nconst dateStr = date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });\nconst timeStr = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });\n\nconst reminderMessage = `Hi ${patient.name}! 👋\n\nThis is a friendly reminder about your appointment tomorrow:\n\n📅 Date: ${dateStr}\n⏰ Time: ${timeStr}\n🦷 Treatment: ${apt.service}\n👨‍⚕️ Doctor: ${apt.doctor}\n📍 Location: Way 3021, Al Khuwair, Muscat\n\nPlease bring your Oman ID and arrive 5 minutes early.\n\nNeed to reschedule? Reply *CHANGE*\nSee you tomorrow! 😊\n— Bright Smile Dental Center`;\n\nreturn [{\n  json: {\n    phone: patient.phone,\n    message: reminderMessage,\n    appointment_id: apt.id\n  }\n}];"
+      },
+      "id": "prepare-reminder",
+      "name": "Prepare Reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://dental-whatsapp.onrender.com/message/sendText/{{ $env.EVOLUTION_INSTANCE_NAME }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "number",
+              "value": "={{ $json.phone }}@s.whatsapp.net"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.message }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "send-reminder",
+      "name": "Send Reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{ $env.SUPABASE_URL.replace('https://', '') }}/rest/v1/appointments?id=eq.{{ $json.appointment_id }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"reminder_sent\": true\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "update-reminder-status",
+      "name": "Update Reminder Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1450, 300]
+    }
+  ],
+  "connections": {
+    "Daily 7AM Trigger": {
+      "main": [
+        [{ "node": "Calculate Dates", "type": "main", "index": 0 }]
+      ]
+    },
+    "Calculate Dates": {
+      "main": [
+        [{ "node": "Fetch Tomorrow's Appointments", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Tomorrow's Appointments": {
+      "main": [
+        [{ "node": "Check Appointments", "type": "main", "index": 0 }]
+      ]
+    },
+    "Check Appointments": {
+      "main": [
+        [{ "node": "Prepare Reminder", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare Reminder": {
+      "main": [
+        [{ "node": "Send Reminder", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Reminder": {
+      "main": [
+        [{ "node": "Update Reminder Status", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
